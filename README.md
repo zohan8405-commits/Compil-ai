@@ -30,3 +30,55 @@ The GitHub Actions workflow builds a debug APK on each push. Upload this folder'
 - It does **not** automatically watch, click, or interact with ads, ad creatives, install buttons, or third-party reward flows. Ad/reward screens are detected conservatively and the automation waits for you. This avoids accidental ad clicks and unwanted installs.
 - It does not reliably read cat levels, identify sick cats, or read coin totals.
 - The source project was not supplied with a Gradle wrapper and has not been compiled or device-tested in this environment. Build and test it before relying on it; use only where the game permits automation.
+name: Build CatPilot
+on: [push, workflow_dispatch]
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: 17 }
+      - uses: gradle/actions/setup-gradle@v4
+        with: { gradle-version: "8.9" }
+      - name: Arrange files
+        run: |
+          M=out/app/src/main
+          mkdir -p $M/java $M/res/xml $M/res/values
+          cp *.kt $M/java/
+          cp AndroidManifest.xml $M/
+          sed -i 's/ package="[^"]*"//' $M/AndroidManifest.xml
+          for f in *.xml; do
+            [ "$f" = AndroidManifest.xml ] && continue
+            if grep -q "<resources" "$f"; then cp "$f" $M/res/values/; else cp "$f" $M/res/xml/; fi
+          done
+          NS=$(grep -h -m1 '^package ' MainActivity.kt | awk '{print $2}' | tr -d '\r;')
+          cd out
+          cat > settings.gradle.kts <<EOF
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          include(":app")
+          EOF
+          cat > build.gradle.kts <<EOF
+          plugins {
+            id("com.android.application") version "8.7.3" apply false
+            id("org.jetbrains.kotlin.android") version "2.0.21" apply false
+          }
+          EOF
+          echo "android.useAndroidX=true" > gradle.properties
+          cat > app/build.gradle.kts <<EOF
+          plugins { id("com.android.application"); id("org.jetbrains.kotlin.android") }
+          android {
+            namespace = "$NS"
+            compileSdk = 35
+            defaultConfig { minSdk = 30; targetSdk = 35; versionCode = 1; versionName = "0.2" }
+            compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
+            kotlinOptions { jvmTarget = "17" }
+          }
+          dependencies { implementation("com.google.mlkit:text-recognition:16.0.1") }
+          EOF
+      - run: gradle -p out assembleDebug
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CatPilot-apk
+          path: out/app/build/outputs/apk/debug/*.apk
